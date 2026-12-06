@@ -45,6 +45,28 @@ func NewDefaultOptions() Options {
 	}
 }
 
+const (
+	// downloadRetryInterval is the wait before each download attempt.
+	downloadRetryInterval = 5 * time.Second
+	// downloadRetries is the number of download attempts (50 seconds).
+	downloadRetries = 10
+	// feedUpdateDownloadRetries is the number of download attempts after a
+	// feed update (90 seconds).
+	//
+	// The download node reads the feed before the update exists. That read also
+	// asks the peers of the download node for the chunk of the next feed index,
+	// which does not exist yet, so every asked peer answers that it does not
+	// have the chunk. The retrieval of the download node then skips each of
+	// these peers for that chunk for one minute after its answer. One retrieval
+	// asks up to 32 peers (34 when it reaches the neighborhood of the chunk),
+	// so on a network where the download node has fewer connected peers than
+	// that, every peer can be skipped. The download node then answers "not
+	// found" without asking any peer until the minute has passed, also after
+	// the update was uploaded. 90 seconds of attempts cover that minute; the
+	// check logs the time until the update is readable.
+	feedUpdateDownloadRetries = 18
+)
+
 // compile check whether Check implements interface
 var _ beekeeper.Action = (*CheckV2)(nil)
 
@@ -114,7 +136,7 @@ func (c *CheckV2) checkWithoutSubDirs(ctx context.Context, rnd *rand.Rand, o Opt
 	}
 
 	for _, file := range files {
-		if err := c.downloadAndVerify(ctx, downClient, tarFile.Address(), &file, bee.File{}); err != nil {
+		if err := c.downloadAndVerify(ctx, downClient, tarFile.Address(), &file, bee.File{}, downloadRetries); err != nil {
 			return fmt.Errorf("download and verify file: %w", err)
 		}
 	}
@@ -186,7 +208,7 @@ func (c *CheckV2) checkWithSubDirs(ctx context.Context, rnd *rand.Rand, o Option
 	c.logger.Infof("feed updated: %s", ref.Reference)
 
 	// download root (index.html) from the feed
-	err = c.downloadAndVerify(ctx, downClient, rootFeedRef.Reference, nil, files[0])
+	err = c.downloadAndVerify(ctx, downClient, rootFeedRef.Reference, nil, files[0], downloadRetries)
 	if err != nil {
 		return fmt.Errorf("download and verify initial index document: %w", err)
 	}
@@ -227,17 +249,19 @@ func (c *CheckV2) checkWithSubDirs(ctx context.Context, rnd *rand.Rand, o Option
 	if err != nil {
 		return fmt.Errorf("update feed with root chunk: %w", err)
 	}
+	updatedAt := time.Now()
 	c.logger.Infof("feed updated: %s", ref.Reference)
 
-	// download updated index.html from the feed
-	err = c.downloadAndVerify(ctx, downClient, rootFeedRef.Reference, nil, files[0])
+	// download updated index.html from the feed, see feedUpdateDownloadRetries
+	err = c.downloadAndVerify(ctx, downClient, rootFeedRef.Reference, nil, files[0], feedUpdateDownloadRetries)
 	if err != nil {
-		return fmt.Errorf("download and verify updated index document: %w", err)
+		return fmt.Errorf("download and verify updated index document: %.0f seconds after the feed update: %w", time.Since(updatedAt).Seconds(), err)
 	}
+	c.logger.Infof("node %s: feed update readable %.0f seconds after the feed update", downClient.Name(), time.Since(updatedAt).Seconds())
 
 	// download other paths and compare
 	for i := 0; i < len(files); i++ {
-		err = c.downloadAndVerify(ctx, downClient, tarFile.Address(), &files[i], files[0])
+		err = c.downloadAndVerify(ctx, downClient, tarFile.Address(), &files[i], files[0], downloadRetries)
 		if err != nil {
 			return fmt.Errorf("download and verify file: %w", err)
 		}
@@ -249,7 +273,8 @@ func (c *CheckV2) checkWithSubDirs(ctx context.Context, rnd *rand.Rand, o Option
 // downloadAndVerify retrieves a file from the given address using the specified client.
 // If the file parameter is nil, it downloads the index file in the collection.
 // Then it verifies the hash of the downloaded file against the expected hash.
-func (c *CheckV2) downloadAndVerify(ctx context.Context, client *bee.Client, address swarm.Address, file *bee.File, indexFile bee.File) error {
+// It makes up to retries attempts, each after downloadRetryInterval.
+func (c *CheckV2) downloadAndVerify(ctx context.Context, client *bee.Client, address swarm.Address, file *bee.File, indexFile bee.File, retries int) error {
 	expectedHash := indexFile.Hash()
 	fName := ""
 	if file != nil {
@@ -258,9 +283,9 @@ func (c *CheckV2) downloadAndVerify(ctx context.Context, client *bee.Client, add
 	}
 	c.logger.Infof("downloading file: %s/%s", address, fName)
 
-	for range 10 {
+	for range retries {
 		select {
-		case <-time.After(5 * time.Second):
+		case <-time.After(downloadRetryInterval):
 			_, hash, err := client.DownloadManifestFile(ctx, address, fName)
 			if err != nil {
 				c.logger.Infof("node %s: error retrieving file: %s", client.Name(), err.Error())
