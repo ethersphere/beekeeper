@@ -46,7 +46,7 @@ func NewDefaultOptions() Options {
 		RndSeed:                 time.Now().UnixNano(),
 		PostageTTL:              24 * time.Hour,
 		PostageDepth:            24,
-		PostageLabel:            "test-label",
+		PostageLabel:            "load-check",
 		TxOnErrWait:             10 * time.Second,
 		RxOnErrWait:             10 * time.Second,
 		NodesSyncWait:           time.Minute,

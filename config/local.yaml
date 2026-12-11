@@ -394,7 +394,7 @@ checks:
       file-sizes: [3072, 30720, 307200, 3145728] # [3KB, 30KB, 300KB, 3MB]
       postage-ttl: 24h
       postage-depth: 21
-      postage-label: test-label
+      postage-label: smoke-check
       nodes-sync-wait: 1m
       upload-timeout: 1m
       download-timeout: 1m
@@ -408,7 +408,7 @@ checks:
       content-size: 3072
       postage-ttl: 24h
       postage-depth: 21
-      postage-label: test-label
+      postage-label: load-check
       duration: 10m
       uploader-count: 2
       downloader-count: 0

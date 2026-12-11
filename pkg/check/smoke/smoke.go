@@ -62,7 +62,7 @@ func NewDefaultOptions() Options {
 		RndSeed:         time.Now().UnixNano(),
 		PostageTTL:      24 * time.Hour,
 		PostageDepth:    24,
-		PostageLabel:    "test-label",
+		PostageLabel:    "smoke-check",
 		TxOnErrWait:     10 * time.Second,
 		RxOnErrWait:     10 * time.Second,
 		NodesSyncWait:   time.Minute,
@@ -157,11 +157,11 @@ func (c *Check) run(ctx context.Context, cluster orchestration.Cluster, o Option
 			continue
 		}
 
-		if ctx.Err() != nil {
+		select {
+		case <-ctx.Done():
 			return nil
+		case <-time.After(o.IterationWait):
 		}
-
-		time.Sleep(o.IterationWait)
 	}
 }
 
@@ -186,11 +186,11 @@ func (c *Check) runIteration(ctx context.Context, t transferrer, uploader, downl
 					batchID = "" // the batch may have expired in the meantime
 				}
 				if err != nil {
-					if ctx.Err() != nil {
-						return nil
+					// the end of the run is not a failed upload
+					if ctx.Err() == nil {
+						c.metrics.Upload.WithLabelValues(strconv.FormatInt(size, 10), uploader.Name(), redundancyLevelLabel(rLevel), resultError).Inc()
+						c.logger.Errorf("skipping upload for size %d: check committed depth: %v", size, err)
 					}
-					c.metrics.Upload.WithLabelValues(strconv.FormatInt(size, 10), uploader.Name(), redundancyLevelLabel(rLevel), resultError).Inc()
-					c.logger.Errorf("skipping upload for size %d: check committed depth: %v", size, err)
 					continue
 				}
 			}
