@@ -185,7 +185,12 @@ func (c *Check) run(ctx context.Context, cluster orchestration.Cluster, o Option
 					default:
 					}
 
-					if !c.checkCommittedDepth(ctx, uploader, o.MaxCommittedDepth, o.CommittedDepthCheckWait) {
+					if _, err := uploader.WaitCommittedDepthBelow(ctx, o.MaxCommittedDepth, o.CommittedDepthCheckWait); err != nil {
+						if ctx.Err() != nil {
+							c.logger.Infof("context done while checking committed depth: %v", err)
+						} else {
+							c.logger.Errorf("check committed depth: %v", err)
+						}
 						return
 					}
 
@@ -297,28 +302,6 @@ func (c *Check) run(ctx context.Context, cluster orchestration.Cluster, o Option
 	}
 
 	return nil
-}
-
-func (c *Check) checkCommittedDepth(ctx context.Context, client *bee.Client, maxDepth uint8, wait time.Duration) bool {
-	for {
-		statusResp, err := client.Status(ctx)
-		if err != nil {
-			c.logger.Errorf("error getting state: %v", err)
-			return false
-		}
-
-		if statusResp.CommittedDepth < maxDepth {
-			return true
-		}
-		c.logger.Infof("waiting %v for CommittedDepth to decrease. Current: %d, Max: %d", wait, statusResp.CommittedDepth, maxDepth)
-
-		select {
-		case <-ctx.Done():
-			c.logger.Infof("context done while waiting for CommittedDepth to decrease: %v", ctx.Err())
-			return false
-		case <-time.After(wait):
-		}
-	}
 }
 
 func (c *Check) Report() []prometheus.Collector {
