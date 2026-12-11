@@ -96,17 +96,26 @@ type node struct {
 func newNode(t *testing.T, depths []int, stampsFail bool) *node {
 	t.Helper()
 
+	return newNodeWithStatus(t, func(i int) int {
+		return depths[min(i, len(depths))-1]
+	}, stampsFail)
+}
+
+// newNodeWithStatus starts a fake node that answers the i-th status request,
+// counted from 1, with depth(i).
+func newNodeWithStatus(t *testing.T, depth func(i int) int, stampsFail bool) *node {
+	t.Helper()
+
 	n := new(node)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /status", func(w http.ResponseWriter, _ *http.Request) {
-		i := int(n.statusRequests.Add(1))
-		depth := depths[min(i, len(depths))-1]
-		if depth == statusFails {
+		d := depth(int(n.statusRequests.Add(1)))
+		if d == statusFails {
 			w.WriteHeader(http.StatusInternalServerError)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = fmt.Fprintf(w, `{"committedDepth":%d}`, depth)
+		_, _ = fmt.Fprintf(w, `{"committedDepth":%d}`, d)
 	})
 	mux.HandleFunc("GET /stamps", func(w http.ResponseWriter, _ *http.Request) {
 		i := n.stampsRequests.Add(1)
@@ -293,6 +302,38 @@ func TestRunIterationEndsWhileWaiting(t *testing.T) {
 	}
 	if got := counter(t, c, "beekeeper_check_smoke_upload_total", resultError); got != 0 {
 		t.Errorf("got %v failed uploads, want 0", got)
+	}
+}
+
+// TestRunIterationNodeRestart verifies that a node that is briefly unavailable
+// costs one file, not all the remaining ones.
+func TestRunIterationNodeRestart(t *testing.T) {
+	t.Parallel()
+
+	const downtime = 20 * time.Millisecond
+
+	var firstRequest atomic.Pointer[time.Time]
+	n := newNodeWithStatus(t, func(int) int {
+		now := time.Now()
+		firstRequest.CompareAndSwap(nil, &now)
+		if now.Sub(*firstRequest.Load()) < downtime {
+			return statusFails
+		}
+		return 2
+	}, false)
+	c := newTestCheck(t)
+	transfers := new(fakeTransferrer)
+
+	o := testOptions(3, []int64{1, 2, 3, 4})
+	o.TxOnErrWait = 5 * downtime
+	if err := c.runIteration(context.Background(), transfers, n.client, n.client, o); err != nil {
+		t.Fatalf("got error %v, want nil", err)
+	}
+	if got := len(transfers.batches); got != 3 {
+		t.Errorf("got %d uploads, want 3", got)
+	}
+	if got := counter(t, c, "beekeeper_check_smoke_upload_total", resultError); got != 1 {
+		t.Errorf("got %v failed uploads, want 1", got)
 	}
 }
 

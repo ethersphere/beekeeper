@@ -190,6 +190,12 @@ func (c *Check) runIteration(ctx context.Context, t transferrer, uploader, downl
 					if ctx.Err() == nil {
 						c.metrics.Upload.WithLabelValues(strconv.FormatInt(size, 10), uploader.Name(), redundancyLevelLabel(rLevel), resultError).Inc()
 						c.logger.Errorf("skipping upload for size %d: check committed depth: %v", size, err)
+						c.logger.Infof(msgRetryingIn, o.TxOnErrWait)
+					}
+					// give a restarting node time to recover before the next file
+					select {
+					case <-ctx.Done():
+					case <-time.After(o.TxOnErrWait):
 					}
 					continue
 				}
