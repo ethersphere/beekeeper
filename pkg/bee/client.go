@@ -1099,3 +1099,29 @@ func (c *Client) FindFeedUpdate(ctx context.Context, signer crypto.Signer, topic
 func (c *Client) Status(ctx context.Context) (*api.StatusResponse, error) {
 	return c.api.Status.Status(ctx)
 }
+
+// WaitCommittedDepthBelow polls the node's status until its committed depth is
+// below maxDepth, which must be greater than 0. It reports whether it had to wait.
+func (c *Client) WaitCommittedDepthBelow(ctx context.Context, maxDepth uint8, interval time.Duration) (bool, error) {
+	waited := false
+
+	for {
+		status, err := c.Status(ctx)
+		if err != nil {
+			return waited, fmt.Errorf("get status: %w", err)
+		}
+
+		if status.CommittedDepth < maxDepth {
+			return waited, nil
+		}
+
+		waited = true
+		c.log.Infof("node %s: waiting %v for CommittedDepth to decrease. Current: %d, Max: %d", c.name, interval, status.CommittedDepth, maxDepth)
+
+		select {
+		case <-ctx.Done():
+			return waited, fmt.Errorf("wait for committed depth: %w", ctx.Err())
+		case <-time.After(interval):
+		}
+	}
+}

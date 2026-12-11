@@ -34,39 +34,42 @@ const msgRetryingIn = "retrying in: %v"
 
 // Options represents smoke test options
 type Options struct {
-	ContentSize     int64
-	FileSizes       []int64
-	RndSeed         int64
-	PostageTTL      time.Duration
-	PostageDepth    uint64
-	PostageLabel    string
-	TxOnErrWait     time.Duration
-	RxOnErrWait     time.Duration
-	NodesSyncWait   time.Duration
-	Duration        time.Duration
-	UploadTimeout   time.Duration
-	DownloadTimeout time.Duration
-	IterationWait   time.Duration
-	RLevels         []*redundancy.Level
+	ContentSize             int64
+	FileSizes               []int64
+	RndSeed                 int64
+	PostageTTL              time.Duration
+	PostageDepth            uint64
+	PostageLabel            string
+	TxOnErrWait             time.Duration
+	RxOnErrWait             time.Duration
+	NodesSyncWait           time.Duration
+	Duration                time.Duration
+	UploadTimeout           time.Duration
+	DownloadTimeout         time.Duration
+	IterationWait           time.Duration
+	RLevels                 []*redundancy.Level
+	MaxCommittedDepth       uint8 // uploads wait while the depth is at or above it, 0 means no limit
+	CommittedDepthCheckWait time.Duration
 }
 
 // NewDefaultOptions returns new default options
 func NewDefaultOptions() Options {
 	return Options{
-		ContentSize:     5000000,
-		FileSizes:       []int64{5000000},
-		RndSeed:         time.Now().UnixNano(),
-		PostageTTL:      24 * time.Hour,
-		PostageDepth:    24,
-		PostageLabel:    "test-label",
-		TxOnErrWait:     10 * time.Second,
-		RxOnErrWait:     10 * time.Second,
-		NodesSyncWait:   time.Minute,
-		Duration:        12 * time.Hour,
-		UploadTimeout:   60 * time.Minute,
-		DownloadTimeout: 60 * time.Minute,
-		IterationWait:   5 * time.Minute,
-		RLevels:         []*redundancy.Level{},
+		ContentSize:             5000000,
+		FileSizes:               []int64{5000000},
+		RndSeed:                 time.Now().UnixNano(),
+		PostageTTL:              24 * time.Hour,
+		PostageDepth:            24,
+		PostageLabel:            "smoke-check",
+		TxOnErrWait:             10 * time.Second,
+		RxOnErrWait:             10 * time.Second,
+		NodesSyncWait:           time.Minute,
+		Duration:                12 * time.Hour,
+		UploadTimeout:           60 * time.Minute,
+		DownloadTimeout:         60 * time.Minute,
+		IterationWait:           5 * time.Minute,
+		RLevels:                 []*redundancy.Level{},
+		CommittedDepthCheckWait: 5 * time.Minute,
 	}
 }
 
@@ -112,6 +115,10 @@ func (c *Check) run(ctx context.Context, cluster orchestration.Cluster, o Option
 	c.logger.Infof("upload timeout: %s", o.UploadTimeout.String())
 	c.logger.Infof("download timeout: %s", o.DownloadTimeout.String())
 	c.logger.Infof("total duration: %s", o.Duration.String())
+	if o.MaxCommittedDepth > 0 {
+		c.logger.Infof("max committed depth: %d", o.MaxCommittedDepth)
+		c.logger.Infof("committed depth check wait time: %s", o.CommittedDepthCheckWait)
+	}
 
 	rnd := random.PseudoGenerator(o.RndSeed)
 
@@ -140,30 +147,76 @@ func (c *Check) run(ctx context.Context, cluster orchestration.Cluster, o Option
 			c.logger.Infof("starting iteration: #%d", i)
 		}
 
-		batchID, err := uploader.GetOrCreateMutableBatch(ctx, o.PostageTTL, o.PostageDepth, o.PostageLabel)
-		if err != nil {
-			c.metrics.BatchCreate.WithLabelValues(resultError).Inc()
-			c.logger.Errorf("create new batch failed: %v", err)
+		if err := c.runIteration(ctx, t, uploader, downloader, o); err != nil {
+			c.logger.Errorf("iteration #%d: %v", i, err)
 			c.logger.Infof(msgRetryingIn, o.TxOnErrWait)
 			time.Sleep(o.TxOnErrWait)
 			continue
 		}
-		c.metrics.BatchCreate.WithLabelValues(resultSuccess).Inc()
-		c.logger.WithField("batch_id", batchID).Infof("node %s: using batch", uploader.Name())
 
-		for _, rLevel := range resolveRLevels(o.RLevels) {
-			for _, size := range o.FileSizes {
-				select {
-				case <-ctx.Done():
-					return nil
-				default:
-				}
-				c.roundTrip(ctx, t, uploader, downloader, batchID, size, rLevel, o)
-			}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(o.IterationWait):
 		}
-
-		time.Sleep(o.IterationWait)
 	}
+}
+
+// runIteration uploads and downloads every file size at every redundancy level.
+// It returns an error only when no postage batch could be obtained.
+func (c *Check) runIteration(ctx context.Context, t transferrer, uploader, downloader *bee.Client, o Options) error {
+	var batchID string
+
+	for _, rLevel := range resolveRLevels(o.RLevels) {
+		for _, size := range o.FileSizes {
+			var (
+				waited bool
+				err    error
+			)
+			if o.MaxCommittedDepth > 0 {
+				waited, err = uploader.WaitCommittedDepthBelow(ctx, o.MaxCommittedDepth, o.CommittedDepthCheckWait)
+			}
+
+			select {
+			case <-ctx.Done():
+				return nil
+			default:
+			}
+
+			if err != nil {
+				c.metrics.Upload.WithLabelValues(strconv.FormatInt(size, 10), uploader.Name(), redundancyLevelLabel(rLevel), resultError).Inc()
+				c.logger.Errorf("skipping upload for size %d: %v", size, err)
+				batchID = ""
+				time.Sleep(o.TxOnErrWait)
+				continue
+			}
+
+			// The batch may have expired during the wait.
+			if waited || batchID == "" {
+				batchID, err = c.postageBatch(ctx, uploader, o)
+				if err != nil {
+					return err
+				}
+			}
+
+			c.roundTrip(ctx, t, uploader, downloader, batchID, size, rLevel, o)
+		}
+	}
+
+	return nil
+}
+
+// postageBatch returns a usable batch of the uploader, buying one if needed.
+func (c *Check) postageBatch(ctx context.Context, uploader *bee.Client, o Options) (string, error) {
+	batchID, err := uploader.GetOrCreateMutableBatch(ctx, o.PostageTTL, o.PostageDepth, o.PostageLabel)
+	if err != nil {
+		c.metrics.BatchCreate.WithLabelValues(resultError).Inc()
+		return "", fmt.Errorf("create new batch failed: %w", err)
+	}
+	c.metrics.BatchCreate.WithLabelValues(resultSuccess).Inc()
+	c.logger.WithField("batch_id", batchID).Infof("node %s: using batch", uploader.Name())
+
+	return batchID, nil
 }
 
 // roundTrip uploads freshly generated random content of the given size, waits for

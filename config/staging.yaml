@@ -53,7 +53,7 @@ checks:
       content-size: 50000000
       postage-ttl: 336h
       postage-depth: 22
-      postage-label: test-label
+      postage-label: load-check
       duration: 12h
       uploader-count: 2
       downloader-count: 0

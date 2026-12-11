@@ -444,17 +444,19 @@ var Checks = map[string]CheckType{
 		NewAction: smoke.NewCheck,
 		NewOptions: func(checkGlobalConfig CheckGlobalConfig, check Check) (any, error) {
 			checkOpts := new(struct {
-				ContentSize   *int64         `yaml:"content-size"`
-				FileSizes     *[]int64       `yaml:"file-sizes"`
-				RndSeed       *int64         `yaml:"rnd-seed"`
-				PostageTTL    *time.Duration `yaml:"postage-ttl"`
-				PostageDepth  *uint64        `yaml:"postage-depth"`
-				PostageLabel  *string        `yaml:"postage-label"`
-				TxOnErrWait   *time.Duration `yaml:"tx-on-err-wait"`
-				RxOnErrWait   *time.Duration `yaml:"rx-on-err-wait"`
-				NodesSyncWait *time.Duration `yaml:"nodes-sync-wait"`
-				Duration      *time.Duration `yaml:"duration"`
-				RLevels       *[]uint8       `yaml:"r-levels"`
+				ContentSize             *int64         `yaml:"content-size"`
+				FileSizes               *[]int64       `yaml:"file-sizes"`
+				RndSeed                 *int64         `yaml:"rnd-seed"`
+				PostageTTL              *time.Duration `yaml:"postage-ttl"`
+				PostageDepth            *uint64        `yaml:"postage-depth"`
+				PostageLabel            *string        `yaml:"postage-label"`
+				TxOnErrWait             *time.Duration `yaml:"tx-on-err-wait"`
+				RxOnErrWait             *time.Duration `yaml:"rx-on-err-wait"`
+				NodesSyncWait           *time.Duration `yaml:"nodes-sync-wait"`
+				Duration                *time.Duration `yaml:"duration"`
+				RLevels                 *[]uint8       `yaml:"r-levels"`
+				MaxCommittedDepth       *uint8         `yaml:"max-committed-depth"`
+				CommittedDepthCheckWait *time.Duration `yaml:"committed-depth-check-wait"`
 			})
 
 			if err := check.Options.Decode(checkOpts); err != nil {
