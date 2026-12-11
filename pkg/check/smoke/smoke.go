@@ -48,6 +48,10 @@ type Options struct {
 	DownloadTimeout time.Duration
 	IterationWait   time.Duration
 	RLevels         []*redundancy.Level
+	// MaxCommittedDepth is the uploader's committed depth at which uploads stop
+	// until it drops. 0 means no limit.
+	MaxCommittedDepth       uint8
+	CommittedDepthCheckWait time.Duration
 }
 
 // NewDefaultOptions returns new default options
@@ -67,6 +71,8 @@ func NewDefaultOptions() Options {
 		DownloadTimeout: 60 * time.Minute,
 		IterationWait:   5 * time.Minute,
 		RLevels:         []*redundancy.Level{},
+
+		CommittedDepthCheckWait: 5 * time.Minute,
 	}
 }
 
@@ -112,6 +118,10 @@ func (c *Check) run(ctx context.Context, cluster orchestration.Cluster, o Option
 	c.logger.Infof("upload timeout: %s", o.UploadTimeout.String())
 	c.logger.Infof("download timeout: %s", o.DownloadTimeout.String())
 	c.logger.Infof("total duration: %s", o.Duration.String())
+	if o.MaxCommittedDepth > 0 {
+		c.logger.Infof("max committed depth: %d", o.MaxCommittedDepth)
+		c.logger.Infof("committed depth check wait time: %s", o.CommittedDepthCheckWait)
+	}
 
 	rnd := random.PseudoGenerator(o.RndSeed)
 
@@ -140,30 +150,77 @@ func (c *Check) run(ctx context.Context, cluster orchestration.Cluster, o Option
 			c.logger.Infof("starting iteration: #%d", i)
 		}
 
-		batchID, err := uploader.GetOrCreateMutableBatch(ctx, o.PostageTTL, o.PostageDepth, o.PostageLabel)
-		if err != nil {
-			c.metrics.BatchCreate.WithLabelValues(resultError).Inc()
-			c.logger.Errorf("create new batch failed: %v", err)
+		if err := c.runIteration(ctx, t, uploader, downloader, o); err != nil {
+			c.logger.Errorf("iteration #%d: %v", i, err)
 			c.logger.Infof(msgRetryingIn, o.TxOnErrWait)
 			time.Sleep(o.TxOnErrWait)
 			continue
 		}
-		c.metrics.BatchCreate.WithLabelValues(resultSuccess).Inc()
-		c.logger.WithField("batch_id", batchID).Infof("node %s: using batch", uploader.Name())
 
-		for _, rLevel := range resolveRLevels(o.RLevels) {
-			for _, size := range o.FileSizes {
-				select {
-				case <-ctx.Done():
-					return nil
-				default:
-				}
-				c.roundTrip(ctx, t, uploader, downloader, batchID, size, rLevel, o)
-			}
+		if ctx.Err() != nil {
+			return nil
 		}
 
 		time.Sleep(o.IterationWait)
 	}
+}
+
+// runIteration uploads and downloads every file size at every redundancy level.
+// With MaxCommittedDepth set, it waits before each file until the uploader's
+// committed depth is below the limit. It returns an error only when no postage
+// batch could be obtained.
+func (c *Check) runIteration(ctx context.Context, t transferrer, uploader, downloader *bee.Client, o Options) error {
+	var batchID string
+
+	for _, rLevel := range resolveRLevels(o.RLevels) {
+		for _, size := range o.FileSizes {
+			select {
+			case <-ctx.Done():
+				return nil
+			default:
+			}
+
+			if o.MaxCommittedDepth > 0 {
+				waited, err := uploader.WaitCommittedDepthBelow(ctx, o.MaxCommittedDepth, o.CommittedDepthCheckWait)
+				if waited || err != nil {
+					batchID = "" // the batch may have expired in the meantime
+				}
+				if err != nil {
+					if ctx.Err() != nil {
+						return nil
+					}
+					c.metrics.Upload.WithLabelValues(strconv.FormatInt(size, 10), uploader.Name(), redundancyLevelLabel(rLevel), resultError).Inc()
+					c.logger.Errorf("skipping upload for size %d: check committed depth: %v", size, err)
+					continue
+				}
+			}
+
+			if batchID == "" {
+				var err error
+				batchID, err = c.batch(ctx, uploader, o)
+				if err != nil {
+					return err
+				}
+			}
+
+			c.roundTrip(ctx, t, uploader, downloader, batchID, size, rLevel, o)
+		}
+	}
+
+	return nil
+}
+
+// batch returns a usable postage batch of the uploader, buying one if needed.
+func (c *Check) batch(ctx context.Context, uploader *bee.Client, o Options) (string, error) {
+	batchID, err := uploader.GetOrCreateMutableBatch(ctx, o.PostageTTL, o.PostageDepth, o.PostageLabel)
+	if err != nil {
+		c.metrics.BatchCreate.WithLabelValues(resultError).Inc()
+		return "", fmt.Errorf("create new batch failed: %w", err)
+	}
+	c.metrics.BatchCreate.WithLabelValues(resultSuccess).Inc()
+	c.logger.WithField("batch_id", batchID).Infof("node %s: using batch", uploader.Name())
+
+	return batchID, nil
 }
 
 // roundTrip uploads freshly generated random content of the given size, waits for
