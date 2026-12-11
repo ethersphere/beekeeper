@@ -78,21 +78,18 @@ func TestCountByteDiff(t *testing.T) {
 	}
 }
 
-// statusFails makes the fake node answer a status request with an error.
+// statusFails is a depth that makes the status request fail.
 const statusFails = -1
 
-// node is a fake bee node that serves committed depths and one usable postage
-// batch, whose ID is different on every request.
+// node is a fake bee node. Its postage batch has a new ID on every request.
 type node struct {
-	client         *bee.Client
-	statusRequests atomic.Int64
-	stampsRequests atomic.Int64
-	// number of status requests served before the first stamps request
-	statusBeforeStamps atomic.Int64
+	client             *bee.Client
+	statusRequests     atomic.Int64
+	stampsRequests     atomic.Int64
+	statusBeforeStamps atomic.Int64 // status requests served before the first stamps request
 }
 
-// newNode starts a fake node that serves the given depths in order, repeating
-// the last one.
+// newNode serves the given depths in order and repeats the last one.
 func newNode(t *testing.T, depths []int, stampsFail bool) *node {
 	t.Helper()
 
@@ -101,8 +98,7 @@ func newNode(t *testing.T, depths []int, stampsFail bool) *node {
 	}, stampsFail)
 }
 
-// newNodeWithStatus starts a fake node that answers the i-th status request,
-// counted from 1, with depth(i).
+// newNodeWithStatus answers the i-th status request, counted from 1, with depth(i).
 func newNodeWithStatus(t *testing.T, depth func(i int) int, stampsFail bool) *node {
 	t.Helper()
 
@@ -150,8 +146,7 @@ func newNodeWithStatus(t *testing.T, depth func(i int) int, stampsFail bool) *no
 	return n
 }
 
-// fakeTransferrer records the batch of every upload and downloads what was
-// uploaded last.
+// fakeTransferrer records the batch of every upload and returns the last uploaded data.
 type fakeTransferrer struct {
 	batches []string
 	data    []byte
@@ -203,7 +198,6 @@ func TestRunIteration(t *testing.T) {
 		depths     []int
 		stampsFail bool
 		fileSizes  []int64
-		ctxTimeout time.Duration
 
 		wantErr                bool
 		wantBatches            []string // batch of every upload
@@ -277,8 +271,6 @@ func TestRunIteration(t *testing.T) {
 	}
 }
 
-// TestRunIterationEndsWhileWaiting verifies that a run whose duration expires at
-// the limit neither looks up a batch nor counts a failed upload.
 func TestRunIterationEndsWhileWaiting(t *testing.T) {
 	t.Parallel()
 
@@ -305,8 +297,7 @@ func TestRunIterationEndsWhileWaiting(t *testing.T) {
 	}
 }
 
-// TestRunIterationNodeRestart verifies that a node that is briefly unavailable
-// costs one file, not all the remaining ones.
+// A node that is briefly unavailable costs one file, not all the remaining ones.
 func TestRunIterationNodeRestart(t *testing.T) {
 	t.Parallel()
 

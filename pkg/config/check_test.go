@@ -58,8 +58,7 @@ func TestSmokeCommittedDepthOptions(t *testing.T) {
 	}
 }
 
-// TestDefaultPostageLabels verifies that load and smoke do not share postage
-// batches when their labels are not configured.
+// Load and smoke must not share postage batches by default.
 func TestDefaultPostageLabels(t *testing.T) {
 	t.Parallel()
 

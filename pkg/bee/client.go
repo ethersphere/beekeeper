@@ -1100,12 +1100,11 @@ func (c *Client) Status(ctx context.Context) (*api.StatusResponse, error) {
 	return c.api.Status.Status(ctx)
 }
 
-// WaitCommittedDepthBelow blocks until the node's committed depth is below
-// maxDepth, polling the status endpoint at the given interval. It reports
-// whether it had to wait, also when it returns an error. It returns an error
-// when a status request fails or ctx is done. No depth is below 0, so maxDepth
-// must be at least 1.
-func (c *Client) WaitCommittedDepthBelow(ctx context.Context, maxDepth uint8, interval time.Duration) (waited bool, err error) {
+// WaitCommittedDepthBelow polls the node's status until its committed depth is
+// below maxDepth, which must be greater than 0. It reports whether it had to wait.
+func (c *Client) WaitCommittedDepthBelow(ctx context.Context, maxDepth uint8, interval time.Duration) (bool, error) {
+	waited := false
+
 	for {
 		status, err := c.Status(ctx)
 		if err != nil {

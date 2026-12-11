@@ -43,7 +43,7 @@ func TestWaitCommittedDepthBelow(t *testing.T) {
 
 	tests := []struct {
 		name         string
-		depths       []int // served in order, the last one repeats; 0 answers with status 500
+		depths       []int // served in order, the last one repeats; -1 is a failed request
 		interval     time.Duration
 		ctxTimeout   time.Duration
 		wantWaited   bool
@@ -53,7 +53,7 @@ func TestWaitCommittedDepthBelow(t *testing.T) {
 	}{
 		{name: "below", depths: []int{2}, interval: time.Hour, wantRequests: 1},
 		{name: "waits until depth drops", depths: []int{3, 4, 2}, interval: time.Millisecond, wantWaited: true, wantRequests: 3},
-		{name: "status error", depths: []int{0}, interval: time.Hour, wantErr: true, wantRequests: 1},
+		{name: "status error", depths: []int{-1}, interval: time.Hour, wantErr: true, wantRequests: 1},
 		{
 			name: "context ends while waiting", depths: []int{3}, interval: time.Hour, ctxTimeout: 50 * time.Millisecond,
 			wantWaited: true, wantErr: true, wantErrIs: context.DeadlineExceeded, wantRequests: 1,
@@ -71,7 +71,7 @@ func TestWaitCommittedDepthBelow(t *testing.T) {
 				}
 				n := int(requests.Add(1))
 				depth := tc.depths[min(n, len(tc.depths))-1]
-				if depth == 0 {
+				if depth == -1 {
 					w.WriteHeader(http.StatusInternalServerError)
 					return
 				}
